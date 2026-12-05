@@ -18,12 +18,12 @@ on:
     branches: ['main']
   workflow_dispatch: {}
 
-# Parallel runs of the same ref (two dispatches, reruns side by side) must not
-# thrash each other's multi-arch manifests: one publish per ref at a time,
-# cancel-in-progress is off — wait instead of dropping a push mid-way.
-concurrency:
-  group: publish-${{ github.ref }}
-  cancel-in-progress: false
+# Freshness: per-job build concurrency keyed by PR (or ref for dispatch/tag)
+# per arch with cancel-in-progress — a new push supersedes the previous
+# build instead of queueing serially (a PR build never pushes anything, so
+# dropping it mid-way is free). publish keeps a queue per ref with
+# cancel-in-progress off — one manifest stitch per ref at a time, never
+# dropped mid-push.
 
 env:
   IMAGE: ${{ vars.DOCKERHUB_USER }}/statickit
@@ -42,6 +42,10 @@ jobs:
             runner: ubuntu-24.04-arm   # native arm64, free for public repos
     runs-on: ${{ matrix.runner }}
     name: build (${{ matrix.arch }})   # short stable context for required status checks
+    concurrency:
+      # new push to the same PR/ref supersedes the previous build of this arch
+      group: build-${{ github.event.pull_request.number || github.ref }}-${{ matrix.arch }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v7
       - uses: docker/login-action@v4
@@ -111,6 +115,9 @@ jobs:
     permissions:
       packages: write
     runs-on: ubuntu-24.04
+    concurrency:
+      group: publish-${{ github.ref }}
+      cancel-in-progress: false   # queue, never drop a manifest stitch mid-push
     steps:
       - uses: docker/login-action@v4
         with:
