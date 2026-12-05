@@ -44,6 +44,20 @@ sha256() {
   else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
+# sync_readme <TOOL> <new-ver> <new-sha> — keep the README "Version pins"
+# table in step with the Dockerfile bump (row "| <anchor> (label) | ... |";
+# OpenSSL is capitalized there)
+sync_readme() {
+  local anchor rd expr
+  anchor=$([ "$1" = OPENSSL ] && echo OpenSSL || echo "$1" | tr 'A-Z' 'a-z')
+  rd="$REPO_DIR/README.md"
+  [ -f "$rd" ] || return 0
+  # single quotes to keep the backticks literal; placeholders substituted after
+  expr='s#^\| (ANCHOR) \(([^)]*)\) \| [^|]* \| `[^`]*`.*#| \1 (\2) | VER | `SHA` |#'
+  expr=${expr//ANCHOR/$anchor}; expr=${expr//VER/$2}; expr=${expr//SHA/$3}
+  sed -E "$expr" -i "$rd"
+}
+
 # tool | upstream | release-tarball URL pattern (VER — version, VERu — underscores instead of dots)
 upstreams() {
   echo 'JQ   | jqlang/jq          | https://github.com/jqlang/jq/releases/download/jq-VER/jq-VER.tar.gz'
@@ -164,6 +178,7 @@ while IFS='|' read -r tool upstream url_tpl; do
     || git -C "$REPO_DIR" checkout -q -b "$branch"
   sed -E "s|^ARG ${tool}_VERSION=.*|ARG ${tool}_VERSION=${new}|" -i "$DOCKERFILE"
   sed -E "s|^ARG ${tool}_SHA256=.*|ARG ${tool}_SHA256=${nsha}|" -i "$DOCKERFILE"
+  sync_readme "$tool" "$new" "$nsha"
   git -C "$REPO_DIR" -c user.name='update-watch' -c user.email='update-watch@users.noreply.github.com' \
     commit -q -am "build($tool_l): $pinned -> $new (upstream $tr)"
   git -C "$REPO_DIR" push -q "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}.git" "$branch" ||
