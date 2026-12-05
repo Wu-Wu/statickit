@@ -175,8 +175,11 @@ jobs:
           set -eu
           IMAGE_GHCR="ghcr.io/${GITHUB_REPOSITORY,,}"
           TAG="${GITHUB_REF_NAME#v}"
-          DH_DIGEST=$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{json .Manifest.Digest}}')
-          GH_DIGEST=$(docker buildx imagetools inspect "$IMAGE_GHCR:$TAG" --format '{{json .Manifest.Digest}}')
+          # raw .Manifest.Digest, NOT json-encoded: {{json ...}} emits the value
+          # as a JSON string, baking literal quotes around sha256:... into the
+          # notes and breaking a direct copy-paste into TOOLS_REF
+          DH_DIGEST=$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{.Manifest.Digest}}')
+          GH_DIGEST=$(docker buildx imagetools inspect "$IMAGE_GHCR:$TAG" --format '{{.Manifest.Digest}}')
           JQ_V=$(sed -n 's/^ARG JQ_VERSION=//p' Dockerfile)
           CURL_V=$(sed -n 's/^ARG CURL_VERSION=//p' Dockerfile)
           XZ_V=$(sed -n 's/^ARG XZ_VERSION=//p' Dockerfile)
