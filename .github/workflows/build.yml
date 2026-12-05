@@ -203,8 +203,11 @@ jobs:
           if [ -n "$prev" ]; then
             printf '\n## Changes since `%s`\n\n' "$prev" >> notes.md
             git log --no-merges --pretty=format:'- %s (%h)' "$prev..$GITHUB_REF_NAME" >> notes.md
-            printf '\n' >> notes.md
+          else
+            printf '\n## Initial release\n\n' >> notes.md
+            git log --no-merges --pretty=format:'- %s (%h)' "$GITHUB_REF_NAME" >> notes.md
           fi
+          printf '\n' >> notes.md
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
           else
