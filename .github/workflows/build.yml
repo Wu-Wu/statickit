@@ -1,12 +1,15 @@
 name: build-tools
 
-# Публикация: git tag vX.Y.Z -> сборка на нативных раннерах обеих арок ->
-# мультиарх-манифест X.Y.Z (без v-префикса) и latest в docker.io/<DOCKERHUB_USER>/statickit,
-# и зеркало в ghcr.io/<владелец>/<репа> (пуш встроенным GITHUB_TOKEN, секреты не нужны).
-# digest манифеста печатается в Step Summary — его пином в целевом Dockerfile.
-# GHCR: пуш идёт встроенным GITHUB_TOKEN из публичного репа — пакет наследует его
-# публичную видимость (проверено анонимным pull). Приватным он был бы при пуше
-# вручную под PAT вне репа — тогда включать public вручную.
+# Publishing: git tag vX.Y.Z -> build on native runners of both arches ->
+# multi-arch manifest X.Y.Z (without the v prefix) and latest in
+# docker.io/<DOCKERHUB_USER>/statickit, plus a mirror to
+# ghcr.io/<owner>/<repo> (pushed with the built-in GITHUB_TOKEN, no secrets
+# needed). The manifest digest is printed to the Step Summary — pin that one
+# in the target Dockerfile.
+# GHCR: pushed with the built-in GITHUB_TOKEN from a public repo — the package
+# inherits its public visibility (verified with an anonymous pull). It would
+# only be private for manual pushes under a PAT outside the repo — then turn
+# on public manually.
 
 on:
   push:
@@ -15,9 +18,9 @@ on:
     branches: ['main']
   workflow_dispatch: {}
 
-# Параллельные прогоны одного ref (два dispatch, reruns рядом) не должны
-# перемывать друг другу мультиарх-манифесты: одна публикация на ref за раз,
-# отменаrunning запрещена — дожидаемся, не бросая пуш на середине.
+# Parallel runs of the same ref (two dispatches, reruns side by side) must not
+# thrash each other's multi-arch manifests: one publish per ref at a time,
+# cancel-in-progress is off — wait instead of dropping a push mid-way.
 concurrency:
   group: publish-${{ github.ref }}
   cancel-in-progress: false
@@ -28,17 +31,17 @@ env:
 jobs:
   build:
     permissions:
-      packages: write   # пуш в ghcr под GITHUB_TOKEN
+      packages: write   # push to ghcr under GITHUB_TOKEN
     strategy:
-      fail-fast: false   # падение одной арки не отменяет вторую — в одном прогоне видно обе
+      fail-fast: false   # one arch failing does not cancel the other — a single run shows both
       matrix:
         include:
           - arch: amd64
             runner: ubuntu-24.04
           - arch: arm64
-            runner: ubuntu-24.04-arm   # нативный arm64, бесплатно для публичных репо
+            runner: ubuntu-24.04-arm   # native arm64, free for public repos
     runs-on: ${{ matrix.runner }}
-    name: build (${{ matrix.arch }})   # короткий стабильный context для required status checks
+    name: build (${{ matrix.arch }})   # short stable context for required status checks
     steps:
       - uses: actions/checkout@v7
       - uses: docker/login-action@v4
@@ -56,12 +59,12 @@ jobs:
       - name: Build (native ${{ matrix.arch }})
         id: build
         run: |
-          # GHCR-путь обязан быть строчным; в языке выражений Actions нет toLower,
-          # понижаем регистр в bash (GITHUB_REPOSITORY = "Owner/Repo")
+          # The GHCR path must be lowercase; the Actions expression language has
+          # no toLower, so lowercase it in bash (GITHUB_REPOSITORY = "Owner/Repo")
           IMAGE_GHCR="ghcr.io/${GITHUB_REPOSITORY,,}"
-          # Тег образа: push по тегу vX.Y.Z -> "X.Y.Z"; всё остальное (dispatch, PR)
-          # -> sha-префикс. Имя ветки как тег недопустимо: на PR GITHUB_REF_NAME
-          # это "N/merge" и docker ломается на слэше.
+          # Image tag: tag push vX.Y.Z -> "X.Y.Z"; everything else (dispatch, PR)
+          # -> sha prefix. A branch name as a tag is unacceptable: on PRs
+          # GITHUB_REF_NAME is "N/merge" and docker chokes on the slash.
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then TAG="${GITHUB_REF_NAME#v}"; else TAG="sha-${GITHUB_SHA::12}"; fi
           docker build --platform "linux/${{ matrix.arch }}" \
             -t "$IMAGE:$TAG-${{ matrix.arch }}" \
@@ -71,26 +74,27 @@ jobs:
           echo "image_ghcr=$IMAGE_GHCR" >> "$GITHUB_OUTPUT"
       - name: Smoke test (native ${{ matrix.arch }})
         run: |
-          # Итоговый образ — FROM scratch, шелла в нём нет; бинарники извлекаем
-          # и гоняем на нативной архе в Alpine (она же даёт /etc/ssl/certs для
-          # curl, собранного с --with-ca-path). Тесты повторяют контракт
-          # потребителя (ES7): PATH с /tools раньше системного, xz-раундтрип,
-          # живой TLS. Провал — ред до всякого пуша.
+          # The final image is FROM scratch, no shell in it; extract the
+          # binaries and run them on the native arch in Alpine (which also
+          # provides /etc/ssl/certs for the curl built with --with-ca-path).
+          # The tests mirror the consumer contract (ES7): PATH with /tools
+          # before system paths, xz roundtrip, live TLS. A failure exits before
+          # any push.
           set -eu
           IMG="${{ steps.build.outputs.image_dh }}:${{ steps.build.outputs.tag }}-${{ matrix.arch }}"
-          # в scratch-образе нет CMD — docker create требует команду; даём наш же jq
+          # the scratch image has no CMD — docker create requires a command; use our own jq
           CID=$(docker create --entrypoint /tools/jq "$IMG" --version)
           rm -rf /tmp/skt-smoke && mkdir -p /tmp/skt-smoke
           docker cp "$CID:/tools" /tmp/skt-smoke/tools
           docker rm "$CID" >/dev/null
           docker run --rm -v /tmp/skt-smoke/tools:/tools:ro alpine:3.22 sh -euc '
             PATH=/tools:$PATH
-            command -v curl | grep -q ^/tools/curl          # контракт PATH (ES7)
+            command -v curl | grep -q ^/tools/curl          # PATH contract (ES7)
             command -v jq    | grep -q ^/tools/jq
             echo "{\"a\":2}" | jq -e ".a * 2 == 4" >/dev/null
-            printf abcdef | xz -c > /tmp/t.xz && xz -t /tmp/t.xz   # раундтрип как у tar -J
-            curl -sSf --retry 2 --max-time 15 https://example.com -o /dev/null   # TLS+сеть; не GitHub API (per-IP rate limit на шареных раннерах)
-            curl --version | grep -q OpenSSL                # TLS-бэкенд на месте
+            printf abcdef | xz -c > /tmp/t.xz && xz -t /tmp/t.xz   # roundtrip as in tar -J
+            curl -sSf --retry 2 --max-time 15 https://example.com -o /dev/null   # TLS+network; not GitHub API (per-IP rate limit on shared runners)
+            curl --version | grep -q OpenSSL                # TLS backend in place
             [ -f /tools/licenses/jq-MIT ] || [ -d /tools/licenses ]
             echo "smoke ok: $(jq --version) $(curl --version | head -1) $(xz --version | head -1)"
           '
@@ -129,7 +133,7 @@ jobs:
             -t "$IMAGE_GHCR:$TAG" -t "$IMAGE_GHCR:latest" \
             "$IMAGE_GHCR:$TAG-amd64" "$IMAGE_GHCR:$TAG-arm64"
           {
-            echo "## Итог"
+            echo "## Result"
             echo '```'
             docker buildx imagetools inspect "$IMAGE:$TAG"
             echo '```'
@@ -138,13 +142,13 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # GitHub Release по тегу: чтобы в /releases был виден тег и готовая шпаргалка,
-  # как образ тянуть/пинить из обоих реестров.
+  # GitHub Release per tag: so /releases shows the tag and a ready cheat sheet
+  # on how to pull/pin the image from either registry.
   release:
     needs: publish
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
-      contents: write   # gh release create под GITHUB_TOKEN
+      contents: write   # gh release create under GITHUB_TOKEN
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -167,26 +171,26 @@ jobs:
           CURL_V=$(sed -n 's/^ARG CURL_VERSION=//p' Dockerfile)
           XZ_V=$(sed -n 's/^ARG XZ_VERSION=//p' Dockerfile)
           OSSL_V=$(sed -n 's/^ARG OPENSSL_VERSION=//p' Dockerfile)
-          # imagetools create собирает байт-идентичные манифест-листы, так что
-          # digest обычно общий; на всякий случай печатаем оба при расхождении
+          # imagetools create builds byte-identical manifest lists, so the
+          # digest is usually shared; print both just in case they differ
           if [ "$DH_DIGEST" = "$GH_DIGEST" ]; then
-            DIGEST_LINE="**digest:** \`${DH_DIGEST}\` (одинаков в обоих реестрах)"
+            DIGEST_LINE="**digest:** \`${DH_DIGEST}\` (identical in both registries)"
           else
             DIGEST_LINE="**digest:** Docker Hub \`${DH_DIGEST}\`, GHCR \`${GH_DIGEST}\`"
           fi
           cat > notes.md <<EOF
-          Статические \`jq ${JQ_V}\`, \`curl ${CURL_V}\` (OpenSSL ${OSSL_V}), \`xz ${XZ_V}\` — мультиарх amd64+arm64, ноль рантайм-зависимостей. В образе: \`/tools/{jq,curl,xz}\` + \`/tools/licenses/\`.
+          Static \`jq ${JQ_V}\`, \`curl ${CURL_V}\` (OpenSSL ${OSSL_V}), \`xz ${XZ_V}\` — multi-arch amd64+arm64, zero runtime dependencies. The image ships \`/tools/{jq,curl,xz}\` + \`/tools/licenses/\`.
 
-          ## Где образ
+          ## Where the image lives
 
           ${DIGEST_LINE}
 
-          | реестр | образ |
+          | registry | image |
           |---|---|
           | Docker Hub | \`docker.io/${IMAGE}:${TAG}\` · \`docker.io/${IMAGE}:latest\` |
           | GHCR | \`${IMAGE_GHCR}:${TAG}\` · \`${IMAGE_GHCR}:latest\` |
 
-          Страницы: [hub.docker.com/r/${IMAGE}/tags](https://hub.docker.com/r/${IMAGE}/tags) · [ghcr.io/${IMAGE_GHCR#ghcr.io/}](https://ghcr.io/${IMAGE_GHCR#ghcr.io/})
+          Pages: [hub.docker.com/r/${IMAGE}/tags](https://hub.docker.com/r/${IMAGE}/tags) · [ghcr.io/${IMAGE_GHCR#ghcr.io/}](https://ghcr.io/${IMAGE_GHCR#ghcr.io/})
           EOF
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
