@@ -1,53 +1,55 @@
 # statickit
 
-Статические сборки `jq`, `curl`, `xz` в миниатюрном мультиарх-образе (`scratch`)
-для копирования (`COPY`) в произвольные контейнерные образы (в первую очередь —
-Elasticsearch).
+Static builds of `jq`, `curl`, `xz` in a tiny multi-arch image (`scratch`)
+meant to be `COPY`-ed into arbitrary container images (Elasticsearch first
+among them).
 
-## Зачем
+## Why
 
-Типичный целевой образ Elasticsearch построен на старых базовых дистрибутивах
-(например, ubuntu 20.04 / glibc 2.31). Динамические бинари из свежих
-дистрибутивов в них не переносимы (символы `GLIBC_2.33+`, `XZ_5.4`), а любые
-`RUN` в целевом Dockerfile ломают сборку чужой архитектуры на amd64-раннерах
-(нет qemu/binfmt). Статически слинкованные (musl) бинари не имеют
-рантайм-зависимостей и переносятся в целевой образ инструкцией `COPY` — ноль
-`RUN`, целевой Dockerfile собирается под любую архитектуру через `--platform`.
+A typical Elasticsearch target image is built on old base distributions
+(e.g. ubuntu 20.04 / glibc 2.31). Dynamic binaries from fresh distributions
+are not portable into them (`GLIBC_2.33+`, `XZ_5.4` symbols), and any `RUN`
+in the target Dockerfile breaks foreign-architecture builds on amd64 runners
+(no qemu/binfmt). Statically linked (musl) binaries have zero runtime
+dependencies and move into the target image with a `COPY` — zero `RUN`, the
+target Dockerfile builds for any architecture via `--platform`.
 
-## Пины версий
+## Version pins
 
-| инструмент | версия | sha256 tarball |
+| tool | version | sha256 tarball |
 |---|---|---|
 | jq (jqlang/jq) | 1.8.2 | `71b8d6e8f5fe81f6c6d0d110e3892251f6ce76ed095abd315e26e6e1193af3af` |
 | xz (tukaani-project/xz) | 5.8.4 | `0014c7886930454fe8bd4228665b51af55eeae560ea135c9c4cd33f55b2591d9` |
 | curl (curl/curl) | 8.23.0 | `e3de77cfa6367083c776a26647fc9f633b538c06c3baa73d931a252ac8f72b49` |
-| OpenSSL (TLS-стек curl) | 3.6.5 | `a2157c2830efdec3788939b00c9b0638306d3f0bbb76dc4832ee503bb397df98` |
+| OpenSSL (curl TLS stack) | 3.6.5 | `a2157c2830efdec3788939b00c9b0638306d3f0bbb76dc4832ee503bb397df98` |
 
-Версии и суммы — ARG в Dockerfile; сборка скачивает tarball и падает на
-несовпадении суммы. Сборка дополнительно содержит страховочную проверку:
-любой нестатический бинарь в `/tools` роняет билд.
+Versions and checksums are ARGs in the Dockerfile; the build downloads each
+tarball and fails on a checksum mismatch. The build also has a safety net:
+any non-static binary in `/tools` fails the build.
 
-## Публикация образа
+## Publishing the image
 
-1. Настроить репозиторий (Settings → Secrets and variables → Actions):
-   - secrets `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` (dockerhub-токен с правом write);
-   - variable `DOCKERHUB_USER` — namespace на dockerhub (туда льётся `statickit`),
-     строго строчными (`wuwux`): имя с заглавными буквами docker-клиенты
-     разбирают как hostname реестра, push/pull ломаются.
-2. `git tag vX.Y.Z && git push origin vX.Y.Z` (или Manual run workflow).
-3. Workflow собирает образы на нативных раннерах amd64 (`ubuntu-24.04`) и
-   arm64 (`ubuntu-24.04-arm`), склеивает мультиарх-манифест `:X.Y.Z` +
-   `:latest` (префикс `v` из git-тега отбрасывается), digest пишет в Step Summary.
-4. То же зеркалится в `ghcr.io/<владелец-строчными>/statickit` (пуш встроенным
-   `GITHUB_TOKEN`, отдельных секретов нет). При пуше из публичного репа пакет
-   наследует его публичную видимость; приватным он будет только при пуше вручную
-   под PAT — тогда public включается в настройках пакета.
-5. По тому же тегу автоматически создаётся GitHub Release: pull-ссылки и digest'ы
-   обоих реестров прямо на странице релиза.
+1. Set up the repository (Settings → Secrets and variables → Actions):
+   - secrets `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` (dockerhub token with write);
+   - variable `DOCKERHUB_USER` — the dockerhub namespace (`statickit` is
+     published there), strictly lowercase (`wuwux`): docker clients parse a
+     capitalized name as a registry hostname, which breaks push/pull.
+2. `git tag vX.Y.Z && git push origin vX.Y.Z` (or a manual workflow run).
+3. The workflow builds images on native amd64 (`ubuntu-24.04`) and arm64
+   (`ubuntu-24.04-arm`) runners, stitches a multi-arch manifest `:X.Y.Z` +
+   `:latest` (the `v` prefix is stripped from the git tag), and writes the
+   digest to the Step Summary.
+4. The same is mirrored to `ghcr.io/<lowercase-owner>/statickit` (pushed with
+   the built-in `GITHUB_TOKEN`, no extra secrets). A push from a public repo
+   makes the package inherit its public visibility; it stays private only for
+   manual pushes under a PAT — then switch it to public in package settings.
+5. A GitHub Release is created automatically for the same tag: pull links and
+   digests of both registries right on the release page.
 
-## Потребление
+## Consuming
 
-Пиньте мультиарх-манифест **digest'ом** (плавающий тег = плавающее содержимое):
+Pin the multi-arch manifest **by digest** (a floating tag means floating
+content):
 
 ```dockerfile
 ARG TOOLS_REF=<registry>/<user>/statickit@sha256:<digest>
@@ -57,33 +59,34 @@ FROM <target-base-image>
 COPY --from=tools /tools/ /usr/local/bin/
 ```
 
-Манифест-индекс по digest разрешается билдером под целевую платформу сборки;
-`COPY` — файловая операция, исполнителя не требует. Если у целевой сборки есть
-кэш-прокси реестра, образ доступен через него тем же digest'ом.
+The builder resolves the manifest index for the build platform by digest;
+`COPY` is a file operation and needs no executable. If the target build uses
+a registry cache proxy, the image is available through it under the same
+digest.
 
-Апгрейд: новый тег здесь → новый digest из Step Summary → bump `TOOLS_REF`
-в потребителе.
+Upgrade: new tag here → new digest from the Step Summary → bump `TOOLS_REF`
+in the consumer.
 
-## Локальная проверка
+## Local verification
 
 ```sh
 docker build -t statickit-local .
 docker create --name t statickit-local && docker cp t:/tools ./tools && docker rm t
-file ./tools/*   # все три: statically linked
-# запуск — в linux-контейнере (статика musl не запускается на macOS-хосте):
+file ./tools/*   # all three: statically linked
+# running requires a linux container (musl statics do not run on a macOS host):
 docker run --rm -v "$PWD/tools:/tools:ro" alpine:3.22 /tools/jq -n '"ok"'
 ```
 
-## Лицензии
+## Licenses
 
-Код репозитория (Dockerfile, workflow, docs) — MIT (`LICENSE`).
+Repository code (Dockerfile, workflows, docs) — MIT (`LICENSE`).
 
-Бинари в образе — перераспределение upstream-компонентов; их тексты лежат в
-`LICENSES/` и копируются в образ (`/tools/licenses/`):
+Binaries in the image are a redistribution of upstream components; their
+texts live in `LICENSES/` and are copied into the image (`/tools/licenses/`):
 
-| компонент | лицензия |
+| component | license |
 |---|---|
-| jq (+ встроенный oniguruma) | MIT |
-| curl | curl license (MIT-подобная) |
-| xz (liblzma и CLI) | 0BSD; бандленный LGPL getopt_long не линкуется (musl даёт свой) |
-| OpenSSL (TLS-стек curl) | Apache-2.0 — текст обязан распространяться с бинарём, для этого и едет в образе |
+| jq (+ bundled oniguruma) | MIT |
+| curl | curl license (MIT-like) |
+| xz (liblzma and CLI) | 0BSD; the bundled LGPL getopt_long is not linked (musl provides its own) |
+| OpenSSL (curl TLS stack) | Apache-2.0 — the license text must ship with the binary, which is exactly why it travels in the image |
