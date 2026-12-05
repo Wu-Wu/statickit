@@ -19,7 +19,7 @@ target Dockerfile builds for any architecture via `--platform`.
 | tool | version | sha256 tarball |
 |---|---|---|
 | jq (jqlang/jq) | 1.8.2 | `71b8d6e8f5fe81f6c6d0d110e3892251f6ce76ed095abd315e26e6e1193af3af` |
-| xz (tukaani-project/xz) | 5.8.4 | `0014c7886930454fe8bd4228665b51af55eeae560ea135c9c4cd33f55b2591d9` |
+| xz (tukaani-project/xz) | 5.8.5 | `7393bd41ebac79c9817547f27b599a55db5574978f5902453f5a9e6665fec789` |
 | curl (curl/curl) | 8.23.0 | `e3de77cfa6367083c776a26647fc9f633b538c06c3baa73d931a252ac8f72b49` |
 | OpenSSL (curl TLS stack) | 3.6.5 | `a2157c2830efdec3788939b00c9b0638306d3f0bbb76dc4832ee503bb397df98` |
 
