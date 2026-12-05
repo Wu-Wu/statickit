@@ -1,14 +1,15 @@
-# Статические сборки jq/curl/xz для COPY в контейнерные образы ElasticSearch.
+# Static jq/curl/xz builds for COPY into Elasticsearch container images.
 #
-# Собираются статически (musl, Alpine), поэтому переносимы в ЛЮБОЙ целевой образ
-# (в т.ч. ubuntu focal с glibc 2.31) без рантайм-зависимостей. Архитектура образа
-# = архитектура билдера; мультиарх-манифест собирает workflow (нативные раннеры GH).
+# Built statically (musl, Alpine), so they are portable into ANY target image
+# (incl. ubuntu focal with glibc 2.31) with no runtime dependencies. Image
+# architecture = builder architecture; the workflow stitches the multi-arch
+# manifest (native GH runners).
 #
-# Версии и sha256 зафиксированы в ARG ниже (одновременно и pin, и контроль
-# целостности: build падает на несовпадении суммы). Порядок апгрейда: поменять
-# пару версия+сумма, прогнать локально, опубликовать git-тег vX.Y.Z.
+# Versions and sha256 are pinned in the ARGs below (both a pin and an
+# integrity check: the build fails on a checksum mismatch). Upgrade order:
+# change the version+checksum pair, run locally, publish the git tag vX.Y.Z.
 #
-# Локальная проверка: docker build -t statickit-local . (архитектура хоста)
+# Local verification: docker build -t statickit-local . (host architecture)
 
 FROM alpine:3.22 AS build
 
@@ -27,7 +28,7 @@ RUN apk add --no-cache \
 
 WORKDIR /src
 
-# Скачивание с обязательной сверкой sha256: публичный mirror доверия не даёт.
+# Downloading with mandatory sha256 verification: a public mirror is not trusted.
 RUN set -eu; \
     fetch() { curl -fsSL --retry 3 -o "$2" "$1"; echo "$3  $2" | sha256sum -c -; }; \
     fetch "https://github.com/jqlang/jq/releases/download/jq-${JQ_VERSION}/jq-${JQ_VERSION}.tar.gz" jq.tar.gz "$JQ_SHA256"; \
@@ -36,18 +37,19 @@ RUN set -eu; \
     fetch "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" openssl.tar.gz "$OPENSSL_SHA256"; \
     tar -xf jq.tar.gz; tar -xf xz.tar.gz; tar -xf curl.tar.gz; tar -xf openssl.tar.gz
 
-# OpenSSL — статический бэкенд TLS для curl (no-shared: в бинарь curl войдёт всё нужное).
-# --libdir=lib обязателен: linux-x86_64 по умолчанию ставит .a и pkgconfig в
-# lib64 (на aarch64 — lib), и все пути ниже (/opt/ossl/lib, PKG_CONFIG_PATH)
-# тогда не совпадают на двух арках (проверено: amd64 падал «cannot find -lssl»).
+# OpenSSL — the static TLS backend for curl (no-shared: everything needed
+# ends up inside the curl binary). --libdir=lib is mandatory: linux-x86_64
+# installs .a and pkgconfig into lib64 by default (aarch64 uses lib), so every
+# path below (/opt/ossl/lib, PKG_CONFIG_PATH) would mismatch across the two
+# arches (verified: amd64 failed with "cannot find -lssl").
 RUN set -eu; cd openssl-${OPENSSL_VERSION}; \
     ./Configure --prefix=/opt/ossl --openssldir=/etc/ssl --libdir=lib no-shared no-tests no-ui-console; \
     make -j"$(nproc)"; make install_sw
 
-# LDFLAGS=-all-static: бинарь линкуется через libtool, а libtool съедает
-# -static как собственный флаг и не передаёт его gcc (проверено: с -static
-# выходит динамический бинарь). -all-static же libtool разворачивает в -static
-# для компилятора — тот же приём, что в релизном build.sh jq.
+# LDFLAGS=-all-static: the binary is linked via libtool, and libtool eats
+# -static as its own flag without passing it to gcc (verified: with -static
+# the result is a dynamic binary). -all-static, in turn, makes libtool expand
+# -static for the compiler — the same trick as in jq's release build.sh.
 RUN set -eu; cd xz-${XZ_VERSION}; \
     ./configure --disable-shared --enable-static --disable-xzdec --disable-lzmadec \
         --disable-lzma-links --disable-scripts --disable-doc; \
@@ -57,10 +59,11 @@ RUN set -eu; cd jq-${JQ_VERSION}; \
     ./configure; \
     make -j"$(nproc)" LDFLAGS=-all-static
 
-# Статика: curl линкует бинарь тоже через libtool (--mode=link для libcurl.la),
-# поэтому -all-static вместо -static (libtool съедает -static). LDFLAGS в make
-# перекрывает baked-значение — -L отдаём заново. На configure-этапе -L нужен для
-# проб детекции openssl (пробы — прямой gcc, без libtool).
+# Static: curl also links its binary through libtool (--mode=link for
+# libcurl.la), hence -all-static instead of -static (libtool eats -static).
+# Overriding LDFLAGS in make wipes the baked value — pass -L again. On the
+# configure stage -L is needed for openssl detection probes (probes use gcc
+# directly, without libtool).
 RUN set -eu; cd curl-${CURL_VERSION}; \
     export PKG_CONFIG_PATH=/opt/ossl/lib/pkgconfig; \
     ./configure --enable-static --disable-shared \
@@ -76,17 +79,17 @@ RUN set -eu; mkdir -p /tools; \
     cp curl-${CURL_VERSION}/src/curl /tools/curl; \
     chmod 0755 /tools/*; \
     file /tools/*; \
-    # Страховка: любой несобранно-статический бинарь должен уронить сборку,
-    # иначе в целевой focal-образ попадёт неработающий файл.
-    # (file печатает 'statically linked' либо 'static-pie linked' — допускаем оба.)
-    if file /tools/* | grep -v 'static.*linked'; then echo 'ERROR: нестатический бинарь' >&2; exit 1; fi; \
+    # Safety net: any not-properly-static binary must fail the build,
+    # otherwise the target focal image would get a broken file.
+    # (file prints 'statically linked' or 'static-pie linked' — both allowed.)
+    if file /tools/* | grep -v 'static.*linked'; then echo 'ERROR: non-static binary' >&2; exit 1; fi; \
     /tools/xz --version; /tools/jq --version; /tools/curl --version | head -1
 
 FROM scratch
 COPY --from=build /tools/ /tools/
-# Тексты лицензий компонентов (jq/oniguruma MIT, curl, xz 0BSD, OpenSSL
-# Apache-2.0) едут в образе: статическая линковка = распространение, а
-# Apache-2.0 требует текст лицензии рядом с бинарём.
+# Component license texts (jq/oniguruma MIT, curl, xz 0BSD, OpenSSL Apache-2.0)
+# ship in the image: static linking is distribution, and Apache-2.0 requires
+# the license text to accompany the binary.
 COPY LICENSES/ /tools/licenses/
 LABEL org.opencontainers.image.title="statickit" \
       org.opencontainers.image.description="Static jq/curl/xz tool binaries for container images" \
