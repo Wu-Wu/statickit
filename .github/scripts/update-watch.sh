@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# update-watch: следим за апстримами тарбалов, запиненных в Dockerfile.
+# update-watch: watch the upstreams of tarballs pinned in the Dockerfile.
 #
-# Сравнивает ARG <TOOL>_VERSION с последним GitHub-release апстрима и действует
-# по ярусу дельты:
-#   patch / minor -> ветка update/<tool>-<ver> + PR (Dockerfile: VERSION+SHA256,
-#                   sha пересчитывается по скачанному релизному тарбалу).
-#                   Мерж — только руками после зелёных build+smoke на PR.
-#   major         -> issue (API-совместимость решают люди).
-# Дедупликация: существующая ветка/открытый PR -> пропуск; закрытый неслитый PR
-# того же апдейта -> issue «skip earlier» (раз в ветку, PR больше не плодится).
+# Compares ARG <TOOL>_VERSION with the upstream's latest GitHub release and
+# acts by delta tier:
+#   patch / minor -> branch update/<tool>-<ver> + PR (Dockerfile: VERSION+SHA256,
+#                   sha recomputed from the downloaded release tarball).
+#                   Merge by hand only, after green build+smoke on the PR.
+#   major         -> issue (API compatibility is a human decision).
+# Dedup: existing branch/open PR -> skip; closed unmerged PR for the same
+# update -> "skip earlier" issue (once per branch, no more PRs spawned).
 #
-# Окружение: GITHUB_TOKEN, GITHUB_REPOSITORY (owner/name), DRY_RUN=1 (только
-# план), BASE_BRANCH (по умолчанию текущая ветка), DOCKERFILE (путь).
+# Environment: GITHUB_TOKEN, GITHUB_REPOSITORY (owner/name), DRY_RUN=1 (plan
+# only), BASE_BRANCH (defaults to the current branch), DOCKERFILE (path).
 set -euo pipefail
 if [ -z "${GITHUB_TOKEN:-}" ]; then
   printf 'missing env: %s\n' "GITHUB_TOKEN" >&2; exit 1
@@ -31,7 +31,7 @@ TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 
 log() { printf '%s\n' "$*"; }
 
-api() { # api <path> [curl args...] -> stdout; HTTP-код в API_CODE
+api() { # api <path> [curl args...] -> stdout; HTTP code in API_CODE
   local path=$1; shift
   API_CODE=$(curl -sS -o "$TMP/resp" -w '%{http_code}' \
     -H "Authorization: Bearer $GITHUB_TOKEN" -H 'Accept: application/vnd.github+json' \
@@ -44,7 +44,7 @@ sha256() {
   else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
-# tool | апстрим | паттерн URL релизного тарбала (VER — версия, VERu — с _ вместо .)
+# tool | upstream | release-tarball URL pattern (VER — version, VERu — underscores instead of dots)
 upstreams() {
   echo 'JQ   | jqlang/jq          | https://github.com/jqlang/jq/releases/download/jq-VER/jq-VER.tar.gz'
   echo 'XZ   | tukaani-project/xz | https://github.com/tukaani-project/xz/releases/download/vVER/xz-VER.tar.gz'
@@ -61,7 +61,7 @@ tag_to_version() {
   esac
 }
 
-# <ver> -> "M N P suffix"; формат не трёхкомпонентный -> вывод = вход
+# <ver> -> "M N P suffix"; non-three-component format -> output = input
 semver_split() { echo "$1" | sed -E 's/^([0-9]+)\.([0-9]+)\.([0-9]+)(.*)$/\1 \2 \3 \4/'; }
 
 # tier <cur> <new> -> skip | patch | minor | major | odd
@@ -71,7 +71,7 @@ tier() {
   { [ "$c" != "$1" ] && [ "$n" != "$2" ]; } || { echo odd; return; }
   read -r cm mm pm sm <<<"$c"
   read -r cn mn pn sn <<<"$n"
-  # даунгрейд (запинено свежее latest — пре-релиз и т.п.) — не трогаем
+  # downgrade (pinned is newer than latest — prerelease etc.) — leave alone
   if [ "$cm" -gt "$cn" ] ||
      { [ "$cm" -eq "$cn" ] && [ "$mm" -gt "$mn" ]; } ||
      { [ "$cm" -eq "$cn" ] && [ "$mm" -eq "$mn" ] && [ "$pm" -gt "$pn" ]; }; then
@@ -80,7 +80,7 @@ tier() {
   [ "$cm" -lt "$cn" ] && { echo major; return; }
   [ "$mm" -lt "$mn" ] && { echo minor; return; }
   [ "$pm" -lt "$pn" ] && { echo patch; return; }
-  # числа равны: буквенный хвост (openssl 3.0.12a) = security-патч
+  # numbers equal: a letter suffix (openssl 3.0.12a) = security patch
   [ "$sm" = "$sn" ] && { echo skip; return; }
   case "$sn" in
     ''|*[0-9]*) echo odd ;;
@@ -94,30 +94,30 @@ create_pr() {
   local branch="update/$1-$3" st body
   st=$(api "/repos/$REPO/pulls?state=all&per_page=100&head=$OWNER:$branch" |
        jq -r '.[0].state // empty')
-  if [ "$st" = open ]; then log "$tool: PR уже открыт — пропускаю"; return; fi
+  if [ "$st" = open ]; then log "$tool: PR already open — skipping"; return; fi
   if [ "$st" = closed ]; then
-    [ "$DRY_RUN" = 1 ] && { log "DRY: создал бы issue о закрытом PR"; return; }
+    [ "$DRY_RUN" = 1 ] && { log "DRY: would create an issue about the closed PR"; return; }
     api "/repos/$REPO/issues" -X POST -d "$(jq -n \
       --arg t "update skipped earlier: $tool $old -> $new" \
-      --arg b "Открывался PR на \`$new\`, закрыт без мержа. Решение в силе — закрой этот issue; передумали — бампни вручную." \
+      --arg b "A PR to \`$new\` was opened and closed without merging. Decision stands — close this issue; changed your mind — bump manually." \
       '{title:$t, body:$b}')" >/dev/null
-    log "$tool: PR закрывали -> issue-напоминание"; return
+    log "$tool: PR was closed before -> reminder issue"; return
   fi
-  body="Апстрим выпустил \`$new\` (запинено \`$old\`; ярус дельты: **$tr**).
+  body="Upstream released \`$new\` (pinned \`$old\`; delta tier: **$tr**).
 
-| | было | стало |
+| | before | after |
 |---|---|---|
-| версия | \`$old\` | \`$new\` |
+| version | \`$old\` | \`$new\` |
 | sha256 | \`$osha\` | \`$nsha\` |
 
-sha256 пересчитан по скачанному релизному тарбалу апстрима.
-Сборка и smoke на этом PR — единственная проверка; мерж только вручную после
-зелёного прогона обеих арок. Автоматическое слияние не выполняется."
-  [ "$DRY_RUN" = 1 ] && { log "DRY: создал бы PR $branch ($tr)"; return; }
+sha256 recomputed from the downloaded upstream release tarball.
+The build and smoke run on this PR are the only checks; merge by hand only
+after both arches go green. No automatic merging."
+  [ "$DRY_RUN" = 1 ] && { log "DRY: would create PR $branch ($tr)"; return; }
   api "/repos/$REPO/pulls" -X POST -d "$(jq -n \
     --arg t "build($tool): $old -> $new" --arg h "$branch" --arg b "$body" \
     '{title:$t, head:$h, base:env.BASE_BRANCH, body:$b}')" |
-    jq -r '"  PR #" + (.number|tostring)' 2>/dev/null || log "  PR не создан (HTTP $API_CODE)"
+    jq -r '"  PR #" + (.number|tostring)' 2>/dev/null || log "  PR not created (HTTP $API_CODE)"
 }
 
 while IFS='|' read -r tool upstream url_tpl; do
@@ -125,37 +125,37 @@ while IFS='|' read -r tool upstream url_tpl; do
   [ -n "$tool" ] || continue
   pinned=$(sed -nE "s/^ARG ${tool}_VERSION=([0-9A-Za-z._-]+).*/\1/p" "$DOCKERFILE")
   pinned_sha=$(sed -nE "s/^ARG ${tool}_SHA256=([0-9a-f]+).*/\1/p" "$DOCKERFILE")
-  [ -n "$pinned" ] || { log "$tool: версия не найдена в $DOCKERFILE"; continue; }
+  [ -n "$pinned" ] || { log "$tool: version not found in $DOCKERFILE"; continue; }
   tag=$(api "/repos/$upstream/releases/latest" | jq -r .tag_name)
-  { [ -n "$tag" ] && [ "$tag" != null ]; } || { log "$tool: $upstream не отдал releases/latest"; continue; }
+  { [ -n "$tag" ] && [ "$tag" != null ]; } || { log "$tool: $upstream did not return releases/latest"; continue; }
   new=$(tag_to_version "$tool" "$tag")
   tr=$(tier "$pinned" "$new")
   log "$tool: pinned=$pinned latest=$new -> $tr"
   case "$tr" in skip) continue ;; esac
 
   tool_l=$(echo "$tool" | tr 'A-Z' 'a-z')
-  if [ "$tr" = odd ]; then log "$tool: формат '$new' не разобрал — нужна ручная проверка"; continue; fi
+  if [ "$tr" = odd ]; then log "$tool: could not parse format '$new' — needs a manual check"; continue; fi
 
   if [ "$tr" = major ]; then
     title="update available: $tool_l $pinned -> $new (major)"
     dup=$(api "/repos/$REPO/issues?state=open&per_page=100" |
           jq -r --arg t "$title" '[.[] | select(.title==$t)][0].number // empty')
-    [ -n "$dup" ] && { log "$tool: issue #$dup уже открыт"; continue; }
-    [ "$DRY_RUN" = 1 ] && { log "DRY: создал бы issue: $title"; continue; }
+    [ -n "$dup" ] && { log "$tool: issue #$dup already open"; continue; }
+    [ "$DRY_RUN" = 1 ] && { log "DRY: would create issue: $title"; continue; }
     api "/repos/$REPO/issues" -X POST -d "$(jq -n --arg t "$title" \
-      --arg b "Апстрим [$upstream](https://github.com/$upstream) выпустил \`$new\`; запинено \`$pinned\`. Major: совместимость проверяем руками, автopr не создаётся намеренно." \
+      --arg b "Upstream [$upstream](https://github.com/$upstream) released \`$new\`; pinned \`$pinned\`. Major: compatibility is verified by hand, an auto PR is deliberately not created." \
       '{title:$t, body:$b, labels:["enhancement"]}')" >/dev/null
-    log "$tool: issue создан"; continue
+    log "$tool: issue created"; continue
   fi
 
-  # patch | minor -> bump-PR
+  # patch | minor -> bump PR
   branch="update/${tool_l}-${new}"
   ref_code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GITHUB_TOKEN" \
     "$API/repos/$REPO/git/ref/heads/$branch")
-  if [ "$ref_code" = 200 ]; then log "$tool: ветка $branch уже есть — пропускаю"; continue; fi
+  if [ "$ref_code" = 200 ]; then log "$tool: branch $branch already exists — skipping"; continue; fi
   tarurl=${url_tpl//VERu/$(echo "$new" | tr . _)}; tarurl=${tarurl//VER/$new}
-  if [ "$DRY_RUN" = 1 ]; then log "DRY: ветка $branch; tarball $tarurl"; continue; fi
-  curl -sSLf --max-time 120 -o "$TMP/pkg.tar.gz" "$tarurl" || { log "$tool: не скачал $tarurl"; continue; }
+  if [ "$DRY_RUN" = 1 ]; then log "DRY: branch $branch; tarball $tarurl"; continue; fi
+  curl -sSLf --max-time 120 -o "$TMP/pkg.tar.gz" "$tarurl" || { log "$tool: failed to download $tarurl"; continue; }
   nsha=$(sha256 "$TMP/pkg.tar.gz")
 
   git -C "$REPO_DIR" fetch -q origin "$BASE_BRANCH" 2>/dev/null || true
@@ -166,7 +166,7 @@ while IFS='|' read -r tool upstream url_tpl; do
   git -C "$REPO_DIR" -c user.name='update-watch' -c user.email='update-watch@users.noreply.github.com' \
     commit -q -am "build($tool_l): $pinned -> $new (upstream $tr)"
   git -C "$REPO_DIR" push -q "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}.git" "$branch" ||
-    { log "$tool: не запушил $branch"; git -C "$REPO_DIR" checkout -q "$BASE_BRANCH"; continue; }
+    { log "$tool: failed to push $branch"; git -C "$REPO_DIR" checkout -q "$BASE_BRANCH"; continue; }
   create_pr "$tool_l" "$pinned" "$new" "$tr" "$pinned_sha" "$nsha"
   git -C "$REPO_DIR" checkout -q "$BASE_BRANCH"
 done <<EOF
