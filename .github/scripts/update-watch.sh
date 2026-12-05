@@ -122,6 +122,7 @@ after both arches go green. No automatic merging."
 
 while IFS='|' read -r tool upstream url_tpl; do
   tool=$(echo "$tool" | tr -d ' '); upstream=$(echo "$upstream" | tr -d ' ')
+  url_tpl=$(echo "$url_tpl" | tr -d ' ')
   [ -n "$tool" ] || continue
   pinned=$(sed -nE "s/^ARG ${tool}_VERSION=([0-9A-Za-z._-]+).*/\1/p" "$DOCKERFILE")
   pinned_sha=$(sed -nE "s/^ARG ${tool}_SHA256=([0-9a-f]+).*/\1/p" "$DOCKERFILE")
