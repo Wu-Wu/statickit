@@ -21,7 +21,7 @@ target Dockerfile builds for any architecture via `--platform`.
 | jq (jqlang/jq) | 1.8.2 | `71b8d6e8f5fe81f6c6d0d110e3892251f6ce76ed095abd315e26e6e1193af3af` |
 | xz (tukaani-project/xz) | 5.8.5 | `7393bd41ebac79c9817547f27b599a55db5574978f5902453f5a9e6665fec789` |
 | curl (curl/curl) | 8.24.0 | `879678355aba249bff88332d297dae28c606dbd435720faa52d166c2abf15ef4` |
-| OpenSSL (curl TLS stack) | 3.6.5 | `a2157c2830efdec3788939b00c9b0638306d3f0bbb76dc4832ee503bb397df98` |
+| OpenSSL (curl TLS stack) | 4.1.1 | `cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62` |
 
 Versions and checksums are ARGs in the Dockerfile; the build downloads each
 tarball and fails on a checksum mismatch. The build also has a safety net:
